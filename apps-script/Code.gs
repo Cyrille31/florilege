@@ -21,7 +21,7 @@
  * Aider un voisin, sourire à un inconnu, ramasser un papier… c'est vous qui voyez.
  */
 
-const VERSION = '0.19.1';
+const VERSION = '0.19.2';
 
 // Réglages (modifiables ici).
 const REGLAGES = {
@@ -331,15 +331,42 @@ function ss() {
   return SpreadsheetApp.getActiveSpreadsheet();
 }
 
+// État de la création des photos allégées : pas démarrée, en cours (avec l'avancement par année), interrompue ou terminée.
 function etatReduction() {
   const ui = SpreadsheetApp.getUi();
   const encours = lireFichierJson(FICHIER_REDUCTION);
-  const bilan = PropertiesService.getScriptProperties().getProperty('reduction_bilan') || 'Aucune création de photos allégées lancée pour l\'instant.';
+  const bilan = PropertiesService.getScriptProperties().getProperty('reduction_bilan') || '';
   const planifiee = ScriptApp.getProjectTriggers().some(t => t.getHandlerFunction() === 'poursuivreReduction');
-  ui.alert('Photos allégées',
-    (encours ? `En cours : ${encours.faites} photo(s) réduite(s), ${encours.file.length} dossier(s) restant(s) à parcourir.`
-      + (planifiee ? '\nLa prochaine tranche est programmée.' : '\nAucune tranche programmée : relancez « Créer les photos allégées ».') + '\n\n' : '')
-    + bilan, ui.ButtonSet.OK);
+  const racine = dossierSelection().getName();
+  const alleges = [];
+  const it = dossierSelection().getFolders();
+  while (it.hasNext()) { const d = it.next(); if (estDossierAllege(d.getName())) alleges.push(d.getName()); }
+  const dossiersExistants = `Dossiers « -allégé » dans « ${racine} » : ${alleges.sort(trierNoms).join(', ') || 'aucun pour l\'instant'}.`;
+  let texte;
+  if (encours) {
+    // Années terminées, année en cours (avec le sous-dossier), années à venir.
+    const restantes = new Set(encours.file.map(f => String(f.rel).split('/')[0]));
+    const enCours = encours.file.length ? String(encours.file[0].rel) : '';
+    const anneeEnCours = enCours.split('/')[0];
+    const ligne = (encours.annees || []).map(a => (a === anneeEnCours ? `⏳ ${a}` : restantes.has(a) ? `· ${a}` : `✓ ${a}`)).join('   ');
+    const annees = encours.annees || [];
+    const faitesAnnees = annees.filter(a => !restantes.has(a)).length;
+    texte = `ÉTAT : EN COURS${planifiee ? '' : ' — mais INTERROMPU (aucune tranche programmée) : relancez « Créer les photos allégées », le travail reprendra où il en était'}.\n\n`
+      + `Avancement : ${faitesAnnees} année(s) terminée(s) sur ${annees.length}.\n${ligne}\n`
+      + (enCours ? `Dossier en cours : ${enCours}\n` : '')
+      + `\n${encours.faites} photo(s) réduite(s) jusqu'ici ; ${encours.dejaAJour || 0} déjà à jour.\n`
+      + `Commencé le ${encours.debut}${encours.derniereTranche ? ` ; dernière tranche le ${encours.derniereTranche}` : ''}.`
+      + (planifiee ? '\nLe travail continue tout seul, par tranches de quelques minutes (une par minute environ), même classeur fermé.' : '')
+      + `\n\n${dossiersExistants}`;
+  } else if (planifiee) {
+    texte = 'ÉTAT : DÉMARRAGE — la première tranche commence dans une minute environ.\n\n' + dossiersExistants;
+  } else if (bilan) {
+    texte = `${bilan.startsWith('Terminé') || bilan.startsWith('TERMINÉ') ? '' : 'ÉTAT : '}${bilan}\n\n${dossiersExistants}`;
+  } else {
+    texte = 'ÉTAT : PAS DÉMARRÉ — aucune création de photos allégées n\'a été lancée.\n'
+      + 'Menu Florilège → Créer les photos allégées (dans Google Drive).\n\n' + dossiersExistants;
+  }
+  ui.alert('Photos allégées', texte, ui.ButtonSet.OK);
 }
 
 function lireFichierJson(nom) {
@@ -393,13 +420,19 @@ function reduireUneTranche(dureeMax) {
     const it = racine.getFolders();
     while (it.hasNext()) { const d = it.next(); dossiers[d.getName().normalize('NFC')] = dossiers[d.getName().normalize('NFC')] || d; }
     const file = [];
-    for (const nom of Object.keys(dossiers).filter(estDossierAnnee).sort(trierNoms)) {
-      const cible = dossiers[`${nom}${REGLAGES.suffixe}`.normalize('NFC')] || racine.createFolder(`${nom}${REGLAGES.suffixe}`);
+    const crees = [];
+    const annees = Object.keys(dossiers).filter(estDossierAnnee).sort(trierNoms);
+    for (const nom of annees) {
+      let cible = dossiers[`${nom}${REGLAGES.suffixe}`.normalize('NFC')];
+      if (!cible) { cible = racine.createFolder(`${nom}${REGLAGES.suffixe}`); crees.push(cible.getName()); }
       if (liensDirects()) partagerParLien(cible);
       file.push({ src: dossiers[nom].getId(), dst: cible.getId(), rel: nom });
     }
-    etat = { file, faites: 0, erreurs: [], attente: [], debut: maintenantLisible() };
+    etat = { file, faites: 0, dejaAJour: 0, erreurs: [], attente: [], debut: maintenantLisible(), annees, crees };
   }
+  etat.dejaAJour = etat.dejaAJour || 0;
+  etat.annees = etat.annees || [];
+  etat.crees = etat.crees || [];
 
   const tempsEcoule = () => Date.now() - debut > dureeMax;
   while (etat.file.length) {
@@ -410,6 +443,7 @@ function reduireUneTranche(dureeMax) {
     for (const e of contenuDossier(d.dst)) (e.dossier ? sousDossiers : existants)[e.nom] = e;
     let dossierCible = null;
     let interrompu = false;
+    let aJourIci = 0; // ajouté au total seulement si le dossier est entièrement parcouru (sinon il sera reparcouru)
     for (const e of contenuDossier(d.src)) {
       if (e.dossier) {
         if (DOSSIERS_IGNORES.test(e.nom) || e.nom.startsWith('.')) continue;
@@ -424,7 +458,7 @@ function reduireUneTranche(dureeMax) {
       const nom = nomReduit(e.nom);
       const marque = `florilege:${e.id}:${e.modifie}`;
       const deja = existants[nom];
-      if (deja && (deja.description === marque || !String(deja.description).startsWith('florilege:'))) continue; // à jour
+      if (deja && (deja.description === marque || !String(deja.description).startsWith('florilege:'))) { aJourIci++; continue; } // à jour
       if (tempsEcoule()) { interrompu = true; break; }
       try {
         const blob = versionReduite(e.id);
@@ -438,12 +472,14 @@ function reduireUneTranche(dureeMax) {
       }
     }
     if (interrompu) break;
+    etat.dejaAJour += aJourIci;
     etat.file.shift();
     etat.file.push(...sousTaches);
     if (tempsEcoule()) break;
   }
 
   if (etat.file.length) {
+    etat.derniereTranche = maintenantLisible();
     ecrireFichierJson(FICHIER_REDUCTION, etat);
     proprietes.setProperty('reduction_bilan', `En cours depuis le ${etat.debut} : ${etat.faites} photo(s) réduite(s) pour l'instant.`);
     planifierSuiteReduction(60);
@@ -454,7 +490,11 @@ function reduireUneTranche(dureeMax) {
   supprimerFichier(FICHIER_REDUCTION);
   supprimerSuiteReduction();
   const attente = Array.from(new Set(etat.attente));
-  let bilan = `Terminé le ${maintenantLisible()} : ${etat.faites} photo(s) réduite(s).`
+  let bilan = `TERMINÉ le ${maintenantLisible()} (commencé le ${etat.debut}).\n`
+    + `Années traitées : ${etat.annees.join(', ') || '—'}.\n`
+    + `${etat.faites} photo(s) réduite(s) cette fois-ci ; ${etat.dejaAJour} déjà à jour (copies existantes, faites dans Drive ou par l'outil du PC).\n`
+    + (etat.crees.length ? `Dossiers créés : ${etat.crees.join(', ')}.` : 'Aucun nouveau dossier : les dossiers « -allégé » existaient déjà et ont été complétés.')
+    + `\nEmplacement : dossier « ${racine.getName()} » (celui du classeur).`
     + (attente.length ? `\n${attente.length} photo(s) dont Google Drive n'a pas encore préparé l'aperçu (photos très récentes) : relancez plus tard.` : '')
     + (etat.erreurs.length ? `\n${etat.erreurs.length} erreur(s), par exemple :\n${etat.erreurs.slice(0, 5).join('\n')}` : '');
   const liste = calculerListe(Math.max(30000, dureeMax - (Date.now() - debut)));
