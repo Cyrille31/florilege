@@ -312,6 +312,7 @@ Après un dépôt sur GitHub, la mise en ligne prend une à deux minutes. GitHub
 
 | Version | Contenu |
 |---|---|
+| 0.19.3 | Photos allégées : les dossiers d'année sont relus à chaque tranche et avant de conclure ; une année ajoutée dans Drive pendant la création (ou absente d'une création reprise) est désormais traitée. |
 | 0.19.2 | « État de la création des photos allégées » : état clair (pas démarré, démarrage, en cours, interrompu, terminé), avancement par année (✓ terminée, ⏳ en cours, · à venir), dossier en cours, photos réduites et déjà à jour, dossiers « -allégé » existants ; bilan final plus détaillé. |
 | 0.19.1 | Annulation : l'historique est gardé en changeant d'année (l'annulation ramène sur la photo concernée) ; sur téléphone, ↶ sur la même ligne que les autres boutons (libellé « Suivante » raccourci). |
 | 0.19.0 | Bouton ↶ « Annuler la dernière action » (et Ctrl+Z), dans tous les modes, plein écran compris : annule un choix, un choix appliqué à plusieurs imagettes, ou un tag posé ; plusieurs annulations de suite possibles dans la même année. |

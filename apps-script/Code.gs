@@ -21,7 +21,7 @@
  * Aider un voisin, sourire à un inconnu, ramasser un papier… c'est vous qui voyez.
  */
 
-const VERSION = '0.19.2';
+const VERSION = '0.19.3';
 
 // Réglages (modifiables ici).
 const REGLAGES = {
@@ -410,6 +410,27 @@ function poursuivreReduction() {
   }
 }
 
+// Ajoute à la file les dossiers d'année qui n'y étaient pas (ajoutés dans Drive après le lancement, ou création
+// reprise d'une ancienne exécution) ; crée leur dossier « -allégé » au besoin. Renvoie le nombre d'années ajoutées.
+function ajouterAnneesManquantes(etat, racine) {
+  const dossiers = {};
+  const it = racine.getFolders();
+  while (it.hasNext()) { const d = it.next(); const n = d.getName().normalize('NFC'); dossiers[n] = dossiers[n] || d; }
+  const connues = new Set((etat.annees || []).map(a => String(a).normalize('NFC')));
+  let ajoutees = 0;
+  for (const nom of Object.keys(dossiers).filter(estDossierAnnee).sort(trierNoms)) {
+    if (connues.has(nom)) continue;
+    let cible = dossiers[`${nom}${REGLAGES.suffixe}`.normalize('NFC')];
+    if (!cible) { cible = racine.createFolder(`${nom}${REGLAGES.suffixe}`); etat.crees.push(cible.getName()); }
+    if (liensDirects()) partagerParLien(cible);
+    etat.file.push({ src: dossiers[nom].getId(), dst: cible.getId(), rel: nom });
+    etat.annees.push(nom);
+    ajoutees++;
+  }
+  if (ajoutees) etat.annees.sort(trierNoms);
+  return ajoutees;
+}
+
 function reduireUneTranche(dureeMax) {
   const debut = Date.now();
   const proprietes = PropertiesService.getScriptProperties();
@@ -433,6 +454,7 @@ function reduireUneTranche(dureeMax) {
   etat.dejaAJour = etat.dejaAJour || 0;
   etat.annees = etat.annees || [];
   etat.crees = etat.crees || [];
+  ajouterAnneesManquantes(etat, racine);
 
   const tempsEcoule = () => Date.now() - debut > dureeMax;
   while (etat.file.length) {
@@ -478,6 +500,13 @@ function reduireUneTranche(dureeMax) {
     if (tempsEcoule()) break;
   }
 
+  // Avant de conclure, on relit les dossiers d'année : ceux ajoutés dans Drive pendant la création sont traités aussi.
+  if (!etat.file.length && !tempsEcoule() && ajouterAnneesManquantes(etat, racine)) {
+    ecrireFichierJson(FICHIER_REDUCTION, etat);
+    planifierSuiteReduction(60);
+    proprietes.setProperty('reduction_bilan', `En cours depuis le ${etat.debut} : nouvelles années trouvées, la création continue.`);
+    return { statut: 'en cours', etat };
+  }
   if (etat.file.length) {
     etat.derniereTranche = maintenantLisible();
     ecrireFichierJson(FICHIER_REDUCTION, etat);
